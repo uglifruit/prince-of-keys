@@ -1,0 +1,702 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Prince of Keys</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #0A0415; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; overflow: hidden; font-family: monospace; }
+  canvas { display: block; border: 2px solid #3A1A60; box-shadow: 0 0 40px rgba(100,0,200,0.4); }
+  #hint { color: #7755AA; font-size: 12px; margin-top: 8px; letter-spacing: 1px; }
+</style>
+</head>
+<body>
+<canvas id="c" width="900" height="500"></canvas>
+<div id="hint">ARROWS / WASD = MOVE &nbsp;|&nbsp; UP / W / SPACE = JUMP (x2) &nbsp;|&nbsp; R = RESTART</div>
+<script>
+const C = document.getElementById('c');
+const cx = C.getContext('2d');
+const W = C.width, H = C.height;
+
+// ── INPUT ──────────────────────────────────────────────────────────────────
+const K = {};
+document.addEventListener('keydown', e => { K[e.code] = true; });
+document.addEventListener('keyup',   e => { K[e.code] = false; });
+
+// ── CAMERA ────────────────────────────────────────────────────────────────
+const cam = { x: 0, y: 0 };
+
+// ── PARTICLES ─────────────────────────────────────────────────────────────
+let parts = [];
+function burst(x, y, col, n = 14, upBias = 2) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const spd = 1.5 + Math.random() * 3.5;
+    parts.push({ x, y, vx: Math.cos(a)*spd, vy: Math.sin(a)*spd - upBias,
+                 life: 1, dec: 0.025 + Math.random()*0.02, col,
+                 sz: 3 + Math.random()*4 });
+  }
+}
+
+// ── LEVEL DATA ─────────────────────────────────────────────────────────────
+// Platforms [x, y, w, h]
+const PLATS = [
+  // Ground segments (gaps between them!)
+  [0,    430, 280, 20],
+  [330,  430, 180, 20],
+  [570,  430, 220, 20],
+  [850,  430, 180, 20],
+  [1090, 430, 220, 20],
+  [1370, 430, 180, 20],
+  [1600, 430, 280, 20],
+  [1940, 430, 200, 20],
+  [2200, 430, 180, 20],
+  [2440, 430, 160, 20],
+  [2660, 430, 400, 20],
+
+  // Floating
+  [160,  350, 90, 14],
+  [340,  300, 90, 14],
+  [490,  350, 90, 14],
+  [640,  290, 100,14],
+  [800,  340, 80, 14],
+  [970,  290, 100,14],
+  [1130, 340, 90, 14],
+  [1290, 280, 100,14],
+  [1460, 340, 80, 14],
+  [1640, 290, 100,14],
+  [1820, 340, 80, 14],
+  [2000, 280, 100,14],
+  [2170, 340, 80, 14],
+  [2340, 290, 100,14],
+  [2500, 340, 100,14],
+  [2650, 280, 90, 14],
+].map(([x,y,w,h]) => ({x,y,w,h}));
+
+// Keys [x, y, color, id]
+const KEY_ITEMS = [
+  { x: 355, y: 268, col: '#FF5555', id: 'red',   collected: false },
+  { x: 980, y: 258, col: '#5599FF', id: 'blue',  collected: false },
+  { x: 2010,y: 248, col: '#FFD700', id: 'gold',  collected: false },
+];
+
+// Gates [x, y, requires]
+const GATES = [
+  { x: 595,  y: 390, w: 30, h: 40, col: '#FF5555', req: 'red',  open: false },
+  { x: 1115, y: 390, w: 30, h: 40, col: '#5599FF', req: 'blue', open: false },
+  { x: 2205, y: 390, w: 30, h: 40, col: '#FFD700', req: 'gold', open: false },
+];
+
+// Moving obstacles [x, y, w, h, vx, minX, maxX, type]
+const OBS = [
+  { x: 610,  y: 408, w: 22, h: 22, vx:  1.6, mn: 580,  mx: 770,  type:'spike' },
+  { x: 870,  y: 408, w: 22, h: 22, vx: -1.6, mn: 860,  mx: 1050, type:'spike' },
+  { x: 1110, y: 408, w: 22, h: 22, vx:  1.4, mn: 1100, mx: 1350, type:'spike' },
+  { x: 1620, y: 408, w: 22, h: 22, vx:  1.8, mn: 1610, mx: 1900, type:'spike' },
+  { x: 2460, y: 408, w: 22, h: 22, vx:  1.5, mn: 2450, mx: 2640, type:'spike' },
+  { x: 2680, y: 408, w: 22, h: 22, vx: -1.5, mn: 2670, mx: 3040, type:'spike' },
+
+  // Boulders on floating platforms
+  { x: 350,  y: 274, w: 22, h: 22, vx:  1.5, mn: 340,  mx: 424,  type:'boulder' },
+  { x: 975,  y: 264, w: 22, h: 22, vx: -1.5, mn: 970,  mx: 1064, type:'boulder' },
+  { x: 2003, y: 254, w: 22, h: 22, vx:  1.5, mn: 2000, mx: 2094, type:'boulder' },
+];
+
+// Coins
+const COINS = [];
+for (let i = 0; i < 40; i++) {
+  COINS.push({ x: 80 + i*78 + Math.random()*30, y: 180 + Math.random()*180, collected: false, bob: Math.random()*Math.PI*2 });
+}
+
+// Goal
+const GOAL = { x: 2860, y: 368, w: 70, h: 62 };
+
+// ── PLAYER ────────────────────────────────────────────────────────────────
+const GRAVITY = 0.55;
+const SPEED   = 3.8;
+const JUMP    = -11.5;
+
+let P;
+function resetPlayer() {
+  P = { x: 60, y: 360, vx: 0, vy: 0, w: 24, h: 36,
+        ground: false, face: 1, state: 'idle',
+        frame: 0, ftimer: 0,
+        keys: [], lives: 3, inv: 0, dead: false, jumps: 2 };
+}
+resetPlayer();
+
+// ── GAME STATE ────────────────────────────────────────────────────────────
+let gState = 'start'; // start | play | win | dead
+let score = 0;
+let tStart = 0;
+let jumpHeld = false;
+
+function resetGame() {
+  resetPlayer();
+  for (const k of KEY_ITEMS) k.collected = false;
+  for (const g of GATES) g.open = false;
+  for (const c of COINS) c.collected = false;
+  OBS[0].x = 610; OBS[1].x = 870; OBS[2].x = 1110;
+  OBS[3].x = 1620; OBS[4].x = 2460; OBS[5].x = 2680;
+  OBS[6].x = 350; OBS[7].x = 975; OBS[8].x = 2003;
+  parts = [];
+  cam.x = 0; cam.y = 0;
+  score = 0;
+  tStart = Date.now();
+  gState = 'play';
+}
+
+// ── COLLISION ─────────────────────────────────────────────────────────────
+function overlap(ax,ay,aw,ah, bx,by,bw,bh) {
+  return ax < bx+bw && ax+aw > bx && ay < by+bh && ay+ah > by;
+}
+
+// ── UPDATE ────────────────────────────────────────────────────────────────
+function update() {
+  if (gState !== 'play' || P.dead) return;
+
+  const left  = K['ArrowLeft']  || K['KeyA'];
+  const right  = K['ArrowRight'] || K['KeyD'];
+  const jumpK  = K['ArrowUp']   || K['KeyW'] || K['Space'];
+  const t = Date.now();
+
+  // Horizontal
+  if (left)  { P.vx = -SPEED; P.face = -1; }
+  else if (right) { P.vx =  SPEED; P.face =  1; }
+  else P.vx *= 0.65;
+
+  // Jump
+  if (jumpK && !jumpHeld && P.jumps > 0) {
+    P.vy = JUMP;
+    P.jumps--;
+    jumpHeld = true;
+    burst(P.x+12, P.y+P.h, '#C8B060', 7, 3);
+  }
+  if (!jumpK) jumpHeld = false;
+
+  // Gravity
+  P.vy = Math.min(P.vy + GRAVITY, 16);
+
+  // Move X + platform collide
+  P.x += P.vx;
+  P.x = Math.max(0, P.x);
+  for (const pl of PLATS) {
+    if (overlap(P.x, P.y+4, P.w, P.h-4, pl.x, pl.y, pl.w, pl.h)) {
+      if (P.vx > 0) P.x = pl.x - P.w;
+      else           P.x = pl.x + pl.w;
+      P.vx = 0;
+    }
+  }
+  for (const g of GATES) {
+    if (!g.open && overlap(P.x, P.y+4, P.w, P.h-4, g.x, g.y, g.w, g.h)) {
+      if (P.vx > 0) P.x = g.x - P.w;
+      else           P.x = g.x + g.w;
+      P.vx = 0;
+    }
+  }
+
+  // Move Y + platform collide
+  P.ground = false;
+  P.y += P.vy;
+  for (const pl of PLATS) {
+    if (overlap(P.x+2, P.y, P.w-4, P.h, pl.x, pl.y, pl.w, pl.h)) {
+      if (P.vy >= 0 && P.y + P.h - P.vy <= pl.y + 6) {
+        P.y = pl.y - P.h; P.vy = 0; P.ground = true; P.jumps = 2;
+      } else if (P.vy < 0) { P.y = pl.y + pl.h; P.vy = 0; }
+    }
+  }
+  for (const g of GATES) {
+    if (!g.open && overlap(P.x+2, P.y, P.w-4, P.h, g.x, g.y, g.w, g.h)) {
+      if (P.vy >= 0) { P.y = g.y - P.h; P.vy = 0; P.ground = true; P.jumps = 2; }
+    }
+  }
+
+  // Fall pit
+  if (P.y > H + 50) { playerHit(true); return; }
+
+  // Animation state
+  if (!P.ground) P.state = P.vy < 0 ? 'jump' : 'fall';
+  else if (Math.abs(P.vx) > 0.5) P.state = 'run';
+  else P.state = 'idle';
+
+  P.ftimer++;
+  if (P.ftimer >= 6) { P.ftimer = 0; P.frame = (P.frame + 1) % 100; }
+  if (P.inv > 0) P.inv--;
+
+  // Collect keys
+  for (const ki of KEY_ITEMS) {
+    if (!ki.collected && overlap(P.x-4, P.y-4, P.w+8, P.h+8, ki.x-10, ki.y-10, 30, 30)) {
+      ki.collected = true;
+      P.keys.push(ki.id);
+      burst(ki.x+8, ki.y+4, ki.col, 22, 2);
+      score += 500;
+      for (const g of GATES) {
+        if (g.req === ki.id) { g.open = true; burst(g.x+15, g.y+20, g.col, 28, 1.5); }
+      }
+    }
+  }
+
+  // Collect coins
+  for (const co of COINS) {
+    if (!co.collected && overlap(P.x, P.y, P.w, P.h, co.x-8, co.y-8, 16, 16)) {
+      co.collected = true; burst(co.x, co.y, '#FFD700', 7, 2); score += 50;
+    }
+  }
+
+  // Obstacle collision
+  if (P.inv === 0) {
+    for (const ob of OBS) {
+      if (overlap(P.x+4, P.y+6, P.w-8, P.h-6, ob.x, ob.y, ob.w, ob.h)) {
+        playerHit(false); break;
+      }
+    }
+  }
+
+  // Win
+  if (GATES.every(g => g.open) && overlap(P.x, P.y, P.w, P.h, GOAL.x, GOAL.y, GOAL.w, GOAL.h)) {
+    gState = 'win';
+  }
+
+  // Move obstacles
+  for (const ob of OBS) {
+    ob.x += ob.vx;
+    if (ob.x <= ob.mn || ob.x + ob.w >= ob.mx) ob.vx *= -1;
+  }
+
+  // Particles
+  for (let i = parts.length-1; i >= 0; i--) {
+    const p = parts[i];
+    p.x += p.vx; p.y += p.vy; p.vy += 0.18; p.life -= p.dec;
+    if (p.life <= 0) parts.splice(i, 1);
+  }
+
+  // Camera smooth follow
+  cam.x += (P.x - W*0.32 - cam.x) * 0.1;
+  cam.y += (P.y - H*0.6  - cam.y) * 0.09;
+  cam.x = Math.max(0, cam.x);
+  cam.y = Math.max(0, Math.min(60, cam.y));
+}
+
+function playerHit(instant) {
+  P.lives--;
+  P.inv = 100;
+  burst(P.x+12, P.y+18, '#FF3333', 18, 1.5);
+  if (instant || P.lives <= 0) { P.dead = true; gState = 'dead'; P.lives = Math.max(0, P.lives); }
+}
+
+// ── DRAW HELPERS ──────────────────────────────────────────────────────────
+function px(x) { return x - cam.x; }
+function py(y) { return y - cam.y; }
+
+// ── DRAW BACKGROUND ───────────────────────────────────────────────────────
+function drawBG(t) {
+  // Night sky
+  const sky = cx.createLinearGradient(0,0,0,H);
+  sky.addColorStop(0, '#05010F');
+  sky.addColorStop(0.55, '#1A0830');
+  sky.addColorStop(1,  '#3A1005');
+  cx.fillStyle = sky; cx.fillRect(0,0,W,H);
+
+  // Stars
+  cx.fillStyle = 'rgba(255,255,240,0.9)';
+  for (let i = 0; i < 28; i++) {
+    const sx = ((i * 173 + 50) - cam.x * 0.04) % W;
+    const sy = 15 + (i * 97) % 130;
+    const ss = 0.6 + Math.sin(t/700 + i*1.3) * 0.4;
+    cx.fillRect(sx < 0 ? sx + W : sx, sy, ss, ss);
+  }
+
+  // Moon
+  const mx = (200 - cam.x * 0.015 + W*3) % (W*1.8) - W*0.4;
+  const moonGrad = cx.createRadialGradient(mx, 55, 2, mx, 55, 32);
+  moonGrad.addColorStop(0, '#FFFDE0');
+  moonGrad.addColorStop(0.6, '#F0E890');
+  moonGrad.addColorStop(1, 'rgba(240,230,120,0)');
+  cx.fillStyle = moonGrad;
+  cx.beginPath(); cx.arc(mx, 55, 32, 0, Math.PI*2); cx.fill();
+  cx.fillStyle = 'rgba(200,190,80,0.25)'; // craters
+  cx.beginPath(); cx.arc(mx+10, 48, 6, 0, Math.PI*2); cx.fill();
+  cx.beginPath(); cx.arc(mx-8, 62, 4, 0, Math.PI*2); cx.fill();
+
+  // Distant palace silhouette (parallax 0.12)
+  const po = -cam.x * 0.12;
+  cx.fillStyle = '#12072A';
+  const tows = [[po+200,180,50,250],[po+360,150,60,280],[po+540,190,50,260],[po+700,160,55,270],[po+860,185,45,265]];
+  for (const [tx,ty,tw,th] of tows) {
+    cx.fillRect(tx, ty, tw, th);
+    cx.fillRect(tx-8, ty-22, tw+16, 26); // top
+    for (let b = 0; b < 4; b++) cx.clearRect(tx-4+b*14, ty-22, 8, 12); // merlons
+    cx.fillRect(tx+tw*0.3, ty-50, tw*0.4, 32); // mini tower
+  }
+  // Wall
+  cx.fillRect(po+250, 290, 450, 160);
+
+  // Mid dunes (parallax 0.28)
+  const do2 = -cam.x * 0.28;
+  cx.fillStyle = '#2A0E05';
+  cx.beginPath(); cx.moveTo(0, H);
+  for (let dx = -120; dx < W+250; dx += 240) {
+    const bx = dx + do2;
+    cx.quadraticCurveTo(bx+60, H-90, bx+120, H-35);
+    cx.quadraticCurveTo(bx+180, H+10, bx+240, H-60);
+  }
+  cx.lineTo(W, H); cx.fill();
+
+  // Near sand floor
+  const sand = cx.createLinearGradient(0,400,0,H);
+  sand.addColorStop(0,'#6B3A10'); sand.addColorStop(1,'#3D1A05');
+  cx.fillStyle = sand;
+  cx.fillRect(0, H-55, W, 55);
+}
+
+// ── DRAW PLATFORM ─────────────────────────────────────────────────────────
+function drawPlatform(pl) {
+  const x = px(pl.x), y = py(pl.y);
+  if (x+pl.w < -10 || x > W+10) return;
+
+  // top gold edge
+  cx.fillStyle = '#D4A840';
+  cx.fillRect(x, y, pl.w, 5);
+  // body
+  const bg = cx.createLinearGradient(x,y+5,x,y+pl.h);
+  bg.addColorStop(0,'#9B6A1A'); bg.addColorStop(1,'#5A3A08');
+  cx.fillStyle = bg; cx.fillRect(x, y+5, pl.w, pl.h-5);
+  // stone lines
+  cx.strokeStyle = 'rgba(0,0,0,0.18)'; cx.lineWidth = 1;
+  for (let tx = x+16; tx < x+pl.w-4; tx += 18) {
+    cx.beginPath(); cx.moveTo(tx, y+5); cx.lineTo(tx, y+pl.h); cx.stroke();
+  }
+  // left/right shadows
+  cx.fillStyle = 'rgba(0,0,0,0.25)';
+  cx.fillRect(x, y+5, 3, pl.h-5);
+  cx.fillRect(x+pl.w-3, y+5, 3, pl.h-5);
+  cx.fillRect(x, y+pl.h-3, pl.w, 3);
+}
+
+// ── DRAW GATE ─────────────────────────────────────────────────────────────
+function drawGate(g) {
+  const x = px(g.x), y = py(g.y);
+  if (g.open) {
+    // open frame glow
+    cx.save(); cx.shadowBlur = 20; cx.shadowColor = g.col;
+    cx.strokeStyle = g.col; cx.lineWidth = 3;
+    cx.strokeRect(x, y, g.w, g.h);
+    cx.restore();
+    return;
+  }
+  // body
+  cx.fillStyle = '#1A0E00'; cx.fillRect(x, y, g.w, g.h);
+  // bars
+  cx.fillStyle = '#555566';
+  for (let i = 0; i < 3; i++) cx.fillRect(x+4+i*9, y, 4, g.h);
+  // horizontal bar
+  cx.fillStyle = '#444455'; cx.fillRect(x, y+g.h*0.5, g.w, 4);
+  // keyhole
+  cx.save(); cx.shadowBlur = 10; cx.shadowColor = g.col;
+  cx.fillStyle = g.col;
+  cx.beginPath(); cx.arc(x+g.w/2, y+g.h*0.35, 5, 0, Math.PI*2); cx.fill();
+  cx.fillRect(x+g.w/2-2, y+g.h*0.35, 4, 9);
+  cx.restore();
+  // colored border
+  cx.save(); cx.shadowBlur = 12; cx.shadowColor = g.col;
+  cx.strokeStyle = g.col; cx.lineWidth = 2;
+  cx.strokeRect(x, y, g.w, g.h); cx.restore();
+}
+
+// ── DRAW KEY ITEM ─────────────────────────────────────────────────────────
+function drawKeyItem(ki, t) {
+  if (ki.collected) return;
+  const x = px(ki.x), y = py(ki.y) + Math.sin(t/380 + ki.x*0.01)*5;
+  cx.save(); cx.shadowBlur = 18; cx.shadowColor = ki.col;
+  cx.fillStyle = ki.col;
+  // bow
+  cx.beginPath(); cx.arc(x, y, 9, 0, Math.PI*2); cx.fill();
+  cx.fillStyle = 'rgba(0,0,0,0.35)';
+  cx.beginPath(); cx.arc(x, y, 5.5, 0, Math.PI*2); cx.fill();
+  // shaft
+  cx.fillStyle = ki.col;
+  cx.fillRect(x, y-2, 15, 4);
+  cx.fillRect(x+11, y+2, 3, 5);
+  cx.fillRect(x+7, y+2, 3, 4);
+  // sparkle
+  if (Math.floor(t/220)%2===0) {
+    cx.fillStyle = 'rgba(255,255,255,0.9)';
+    cx.fillRect(x-1, y-14, 2, 7); cx.fillRect(x-14, y-1, 7, 2);
+  }
+  cx.restore();
+}
+
+// ── DRAW SPIKE ────────────────────────────────────────────────────────────
+function drawSpike(ob) {
+  const x = px(ob.x), y = py(ob.y);
+  const n = Math.floor(ob.w / 7);
+  for (let i = 0; i < n; i++) {
+    cx.fillStyle = '#7A8899';
+    cx.beginPath(); cx.moveTo(x+i*7, y+ob.h); cx.lineTo(x+i*7+3.5, y); cx.lineTo(x+i*7+7, y+ob.h); cx.closePath(); cx.fill();
+    cx.fillStyle = '#AABBD0';
+    cx.beginPath(); cx.moveTo(x+i*7+1.5, y+ob.h-2); cx.lineTo(x+i*7+3.5, y+3); cx.lineTo(x+i*7+5.5, y+ob.h-2); cx.closePath(); cx.fill();
+  }
+}
+
+// ── DRAW BOULDER ──────────────────────────────────────────────────────────
+function drawBoulder(ob) {
+  const bx = px(ob.x)+ob.w/2, by = py(ob.y)+ob.h/2, r = ob.w/2;
+  const g = cx.createRadialGradient(bx-r*.3, by-r*.3, r*.1, bx, by, r);
+  g.addColorStop(0,'#9A7A55'); g.addColorStop(1,'#3D2010');
+  cx.beginPath(); cx.arc(bx,by,r,0,Math.PI*2); cx.fillStyle=g; cx.fill();
+  cx.strokeStyle='#251008'; cx.lineWidth=1;
+  cx.beginPath(); cx.moveTo(bx-6,by-5); cx.lineTo(bx+3,by+4); cx.stroke();
+  cx.beginPath(); cx.moveTo(bx+3,by-7); cx.lineTo(bx-3,by+6); cx.stroke();
+}
+
+// ── DRAW COIN ─────────────────────────────────────────────────────────────
+function drawCoin(co, t) {
+  if (co.collected) return;
+  const x = px(co.x), y = py(co.y) + Math.sin(t/280 + co.bob)*4;
+  if (x < -20 || x > W+20) return;
+  const spin = Math.abs(Math.sin(t/280 + co.bob*1.5)) * 9 + 2;
+  cx.save(); cx.shadowBlur = 8; cx.shadowColor='#FFD700';
+  const cg = cx.createLinearGradient(x-spin,y,x+spin,y);
+  cg.addColorStop(0,'#FF9900'); cg.addColorStop(0.5,'#FFE860'); cg.addColorStop(1,'#FF9900');
+  cx.fillStyle=cg;
+  cx.beginPath(); cx.ellipse(x,y,spin,7,0,0,Math.PI*2); cx.fill();
+  cx.restore();
+}
+
+// ── DRAW GOAL ─────────────────────────────────────────────────────────────
+function drawGoal(t) {
+  const x = px(GOAL.x), y = py(GOAL.y);
+  const unlocked = GATES.every(g=>g.open);
+  cx.save();
+  cx.shadowBlur = 35; cx.shadowColor = unlocked ? '#00FFCC' : '#FF6600';
+  // door frame
+  cx.fillStyle = '#2A1400'; cx.fillRect(x,y,GOAL.w,GOAL.h);
+  // interior
+  const ig = cx.createLinearGradient(x,y,x,y+GOAL.h);
+  ig.addColorStop(0, unlocked ? '#003D35' : '#300A00');
+  ig.addColorStop(1, unlocked ? '#00CCAA' : '#AA3300');
+  cx.fillStyle=ig; cx.fillRect(x+4,y+4,GOAL.w-8,GOAL.h-4);
+  // shimmer lines
+  if (unlocked) {
+    for (let i=0;i<4;i++) {
+      const ly = y+8+i*(GOAL.h/5)+Math.sin(t/180+i)*5;
+      cx.fillStyle='rgba(0,255,180,0.25)'; cx.fillRect(x+4,ly,GOAL.w-8,4);
+    }
+  }
+  // arch
+  cx.strokeStyle='#FFD700'; cx.lineWidth=3;
+  cx.beginPath(); cx.moveTo(x,y+GOAL.h*0.5); cx.lineTo(x,y+12);
+  cx.quadraticCurveTo(x+GOAL.w/2,y-14,x+GOAL.w,y+12);
+  cx.lineTo(x+GOAL.w,y+GOAL.h*0.5); cx.stroke();
+  // icon
+  cx.textAlign='center'; cx.font='22px serif';
+  cx.fillStyle= unlocked ? '#00FFCC' : '#FF6600';
+  cx.fillText(unlocked ? '★' : '🔒', x+GOAL.w/2, y+GOAL.h*0.65);
+  cx.restore();
+}
+
+// ── DRAW PLAYER ───────────────────────────────────────────────────────────
+function drawPlayer(t) {
+  if (!P || P.dead) return;
+  if (P.inv>0 && Math.floor(t/90)%2===1) return; // flicker
+
+  const x = Math.round(px(P.x)), y = Math.round(py(P.y));
+  const f = P.face, fr = P.frame;
+
+  cx.save(); cx.translate(x+12, y);
+  if (f===-1) cx.scale(-1,1);
+
+  // shadow ellipse
+  cx.globalAlpha=0.2; cx.fillStyle='#000';
+  cx.beginPath(); cx.ellipse(0, P.h+2, 10, 4, 0, 0, Math.PI*2); cx.fill();
+  cx.globalAlpha=1;
+
+  // ── legs ──
+  const legA = P.state==='run' ? Math.sin(fr*0.38)*12 : P.state==='jump' ? -18 : 0;
+  // back leg
+  cx.save(); cx.translate(0, 22);
+  cx.rotate((-legA*Math.PI)/180);
+  cx.fillStyle='#C55520'; cx.fillRect(-5,0,9,15);
+  cx.fillStyle='#7A2E08'; cx.fillRect(-5,12,10,5); cx.restore();
+  // front leg
+  cx.save(); cx.translate(0, 22);
+  cx.rotate((legA*Math.PI)/180);
+  cx.fillStyle='#D96030'; cx.fillRect(-4,0,9,15);
+  cx.fillStyle='#8B3A0A'; cx.fillRect(-5,12,10,5); cx.restore();
+
+  // ── body ──
+  cx.fillStyle='#E8C070'; cx.fillRect(-8,8,16,16); // tunic top
+  cx.fillStyle='#C89A50'; cx.fillRect(-8,8,16,6);
+  cx.fillStyle='#D4AA60'; cx.fillRect(-6,14,12,2);
+  cx.fillStyle='#8B0000'; cx.fillRect(-8,18,16,5); // belt/sash
+
+  // ── cape (flowing back) ──
+  const capeX = (P.state==='run'||P.state==='jump') ? -1 : 2;
+  cx.fillStyle='#CC1800';
+  cx.beginPath(); cx.moveTo(-9,7); cx.lineTo(-9+capeX,7); cx.lineTo(-9+capeX+2,21); cx.lineTo(-9,22); cx.closePath(); cx.fill();
+
+  // ── arms ──
+  const armA = P.state==='run' ? Math.sin(fr*0.38+Math.PI)*10 : P.state==='jump' ? -25 : 6;
+  // back arm
+  cx.save(); cx.translate(-7,12);
+  cx.rotate((-armA*Math.PI)/180);
+  cx.fillStyle='#C55520'; cx.fillRect(-3,0,6,12);
+  cx.fillStyle='#E8C070'; cx.fillRect(-3,9,7,7); cx.restore();
+  // front arm
+  cx.save(); cx.translate(7,12);
+  cx.rotate((armA*Math.PI)/180);
+  cx.fillStyle='#D96030'; cx.fillRect(-3,0,6,12);
+  cx.fillStyle='#E8C070'; cx.fillRect(-4,9,7,7); cx.restore();
+
+  // ── head ──
+  const headY = P.state==='idle' ? Math.sin(t/550)*1.5 : 0;
+  cx.fillStyle='#E8C070'; cx.fillRect(-8,-9+headY,16,15);
+  cx.fillStyle='#1E1000'; cx.fillRect(-8,-9+headY,16,5); // hair
+  cx.fillRect(5,-7+headY,5,8);
+  // headband
+  cx.fillStyle='#FFD700'; cx.fillRect(-8,-5+headY,16,3);
+  // eye
+  cx.fillStyle='#120800'; cx.fillRect(0,-1+headY,5,3);
+  cx.fillStyle='rgba(255,255,255,0.7)'; cx.fillRect(1,-1+headY,2,1);
+  // mouth expression
+  if (P.state==='jump'||P.state==='fall') {
+    cx.fillStyle='#8B3A0A'; cx.fillRect(0,4+headY,4,2);
+  } else if (P.state==='run') {
+    cx.fillStyle='#8B3A0A'; cx.beginPath(); cx.arc(2,5+headY,2,0,Math.PI); cx.fill();
+  }
+  // earring
+  cx.fillStyle='#FFD700'; cx.beginPath(); cx.arc(-8,0+headY,2.5,0,Math.PI*2); cx.fill();
+
+  cx.restore();
+}
+
+// ── DRAW HUD ──────────────────────────────────────────────────────────────
+function drawHUD(t) {
+  // bar bg
+  const hg = cx.createLinearGradient(0,0,0,46);
+  hg.addColorStop(0,'rgba(5,0,15,0.85)'); hg.addColorStop(1,'rgba(15,5,30,0.5)');
+  cx.fillStyle=hg; cx.fillRect(0,0,W,46);
+  cx.strokeStyle='rgba(150,80,255,0.3)'; cx.lineWidth=1;
+  cx.beginPath(); cx.moveTo(0,46); cx.lineTo(W,46); cx.stroke();
+
+  // Score
+  cx.fillStyle='#FFD700'; cx.font='bold 15px monospace'; cx.textAlign='left';
+  cx.fillText('SCORE  '+score, 12, 28);
+
+  // Timer
+  const el = gState==='play' ? Math.floor((Date.now()-tStart)/1000) : 0;
+  const mm = String(Math.floor(el/60)).padStart(2,'0');
+  const ss = String(el%60).padStart(2,'0');
+  cx.fillStyle='#CCBBFF'; cx.textAlign='center';
+  cx.fillText('TIME  '+mm+':'+ss, W/2, 28);
+
+  // Lives
+  cx.textAlign='right'; cx.font='18px serif';
+  for (let i=0; i<3; i++) {
+    cx.fillStyle = i < P.lives ? '#FF2244' : 'rgba(255,34,68,0.2)';
+    cx.fillText('♥', W-14-i*24, 30);
+  }
+
+  // Key slots
+  const kCols = ['#FF5555','#5599FF','#FFD700'];
+  const kIds  = ['red','blue','gold'];
+  for (let i=0; i<3; i++) {
+    const has = P.keys.includes(kIds[i]);
+    cx.globalAlpha = has ? 1 : 0.2;
+    cx.save(); cx.shadowBlur = has?12:0; cx.shadowColor=kCols[i];
+    cx.fillStyle=kCols[i];
+    const kx = W/2 + (i-1)*36 - 50;
+    cx.beginPath(); cx.arc(kx, 38, 5, 0, Math.PI*2); cx.fill();
+    cx.fillRect(kx+4, 36, 10, 4);
+    cx.fillRect(kx+12, 40, 3, 4);
+    cx.fillRect(kx+8, 40, 3, 3);
+    cx.restore(); cx.globalAlpha=1;
+  }
+}
+
+// ── DRAW PARTICLES ────────────────────────────────────────────────────────
+function drawParticles() {
+  for (const p of parts) {
+    cx.save(); cx.globalAlpha=p.life;
+    cx.shadowBlur=8; cx.shadowColor=p.col;
+    cx.fillStyle=p.col;
+    cx.fillRect(p.x-p.sz/2, p.y-p.sz/2, p.sz, p.sz);
+    cx.restore();
+  }
+}
+
+// ── DRAW OVERLAY SCREENS ──────────────────────────────────────────────────
+function drawOverlay(t) {
+  if (gState==='start') {
+    cx.fillStyle='rgba(0,0,0,0.55)'; cx.fillRect(0,0,W,H);
+    cx.save(); cx.textAlign='center'; cx.shadowBlur=30; cx.shadowColor='#AA44FF';
+    cx.fillStyle='#FFD700'; cx.font='bold 52px monospace';
+    cx.fillText('PRINCE  OF  KEYS', W/2, H/2-60);
+    cx.shadowBlur=0;
+    cx.fillStyle='#DDBBFF'; cx.font='18px monospace';
+    cx.fillText('Collect the 3 keys · open the gates · reach the portal', W/2, H/2-5);
+    cx.fillText('Avoid spikes and boulders!  Double-jump to survive!', W/2, H/2+28);
+    cx.fillStyle='#00FFD0'; cx.font='bold 16px monospace';
+    const blink = Math.floor(t/500)%2===0;
+    if (blink) cx.fillText('Press any key to begin', W/2, H/2+75);
+    cx.restore();
+    return;
+  }
+  if (gState==='win') {
+    cx.fillStyle='rgba(0,10,20,0.65)'; cx.fillRect(0,0,W,H);
+    cx.save(); cx.textAlign='center'; cx.shadowBlur=35; cx.shadowColor='#00FFCC';
+    cx.fillStyle='#FFD700'; cx.font='bold 60px monospace';
+    cx.fillText('YOU WIN!', W/2, H/2-40);
+    cx.shadowBlur=0;
+    cx.fillStyle='#FFFFFF'; cx.font='22px monospace';
+    cx.fillText('SCORE  '+score, W/2, H/2+10);
+    cx.fillStyle='#AAAAAA'; cx.font='16px monospace';
+    cx.fillText('Press R to play again', W/2, H/2+48);
+    cx.restore();
+    if (Math.random()<0.25) burst(Math.random()*W+cam.x, Math.random()*H*0.6+cam.y, ['#FFD700','#FF66AA','#00FFD0','#FF88FF'][0|Math.random()*4], 5, 1.5);
+  }
+  if (gState==='dead') {
+    cx.fillStyle='rgba(60,0,0,0.72)'; cx.fillRect(0,0,W,H);
+    cx.save(); cx.textAlign='center'; cx.shadowBlur=25; cx.shadowColor='#FF3333';
+    cx.fillStyle='#FF4444'; cx.font='bold 58px monospace';
+    cx.fillText('GAME OVER', W/2, H/2-30);
+    cx.shadowBlur=0; cx.fillStyle='#FFAAAA'; cx.font='16px monospace';
+    cx.fillText('Press R to try again', W/2, H/2+20);
+    cx.restore();
+  }
+}
+
+// ── INPUT for restart / start ─────────────────────────────────────────────
+document.addEventListener('keydown', e => {
+  if (e.code==='KeyR' && (gState==='dead'||gState==='win')) { resetGame(); }
+  if (gState==='start') { resetGame(); }
+});
+
+// ── MAIN LOOP ─────────────────────────────────────────────────────────────
+function loop(ts) {
+  const t = Date.now();
+  cx.clearRect(0,0,W,H);
+
+  drawBG(t);
+
+  for (const pl of PLATS)   drawPlatform(pl);
+  for (const co of COINS)   drawCoin(co,t);
+  for (const ki of KEY_ITEMS) drawKeyItem(ki,t);
+  for (const g of GATES)    drawGate(g);
+  drawGoal(t);
+  for (const ob of OBS) {
+    if (ob.type==='spike') drawSpike(ob); else drawBoulder(ob);
+  }
+  drawPlayer(t);
+  drawParticles();
+  update();
+  drawHUD(t);
+  drawOverlay(t);
+
+  requestAnimationFrame(loop);
+}
+
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
